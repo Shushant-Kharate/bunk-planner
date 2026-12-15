@@ -1,8 +1,8 @@
-# Bunk Planner
+﻿# Bunk Planner
 
 An attendance planner for students who need to keep 75% (or any other cut-off) in every subject.
 
-Live demo: LIVE_DEMO_URL
+Live demo: https://shushant-kharate.github.io/bunk-planner/
 
 ## The problem
 
