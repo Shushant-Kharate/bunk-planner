@@ -1,4 +1,4 @@
-﻿# Bunk Planner
+# Bunk Planner
 
 An attendance planner for students who need to keep 75% (or any other cut-off) in every subject.
 
