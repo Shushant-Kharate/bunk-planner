@@ -203,3 +203,52 @@ test('skipSafety marks an over-planned schedule as unsafe', () => {
   const s = C.skipSafety(30, 40, 75, lectures, planned, 'always');
   assert.ok([...s.values()].every((v) => v.planned && !v.safe));
 });
+
+// ---------- Regression tests for the audit fixes ----------
+
+test('B1: a subject with no timetable slots is not "unreachable" once a term end is set', () => {
+  const noSlots = [0, 0, 0, 0, 0, 0, 0];
+  const remaining = C.remainingForSubject(noSlots, 0, true);
+  assert.equal(remaining, null);
+  const sum = C.summarize(20, 40, 75, remaining);
+  assert.equal(sum.state, 'below');
+  assert.equal(sum.term, null);
+  assert.equal(sum.toRecover, 40);
+  // Missing or malformed slots are treated the same way.
+  assert.equal(C.remainingForSubject(undefined, 0, true), null);
+  // With slots, the real count is used, and a genuinely short term is still unreachable.
+  assert.equal(C.remainingForSubject([0, 1, 0, 0, 0, 0, 0], 3, true), 3);
+  assert.equal(C.summarize(20, 40, 75, C.remainingForSubject([0, 1, 0, 0, 0, 0, 0], 3, true)).state, 'unreachable');
+  // No term end: always unknown.
+  assert.equal(C.remainingForSubject([0, 1, 0, 0, 0, 0, 0], 3, false), null);
+});
+
+test('S1: plan start depends on the date the counts cover, not a permanent flag', () => {
+  assert.equal(C.planStartDate('2026-12-15', ''), '2026-12-15');
+  assert.equal(C.planStartDate('2026-12-15', '2026-12-15'), '2026-12-16'); // today already logged
+  assert.equal(C.planStartDate('2026-12-16', '2026-12-15'), '2026-12-16'); // next day: today counts again
+  assert.equal(C.planStartDate('2026-12-31', '2026-12-31'), '2027-01-01');
+  assert.equal(C.planStartDate('2026-12-15', 'garbage'), '2026-12-15');
+  assert.throws(() => C.planStartDate('bad', ''), RangeError);
+});
+
+test('S1: old saved data with the todayCounted boolean migrates safely', () => {
+  assert.equal(C.normalizeCountedThrough({ todayCounted: true }), '');
+  assert.equal(C.normalizeCountedThrough({ todayCounted: false }), '');
+  assert.equal(C.normalizeCountedThrough({ countedThrough: '2026-12-15' }), '2026-12-15');
+  assert.equal(C.normalizeCountedThrough({ countedThrough: '2026-02-30' }), '');
+  assert.equal(C.normalizeCountedThrough({ countedThrough: 5 }), '');
+  assert.equal(C.normalizeCountedThrough(null), '');
+});
+
+test('S4: only files shaped like a Bunk Planner export are accepted for import', () => {
+  assert.equal(C.looksLikeBackup({ version: 1, subjects: [] }), true);
+  assert.equal(C.looksLikeBackup({ subjects: [{ name: 'DBMS', attended: 1, total: 2 }] }), true);
+  assert.equal(C.looksLikeBackup(5), false);
+  assert.equal(C.looksLikeBackup([]), false);
+  assert.equal(C.looksLikeBackup(null), false);
+  assert.equal(C.looksLikeBackup(undefined), false);
+  assert.equal(C.looksLikeBackup({ foo: 1 }), false);
+  assert.equal(C.looksLikeBackup({ name: 'pkg', version: '1.0.0', scripts: {} }), false);
+  assert.equal(C.looksLikeBackup({ subjects: 'DBMS' }), false);
+});

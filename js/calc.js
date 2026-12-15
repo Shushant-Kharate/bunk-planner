@@ -167,6 +167,35 @@
     return out;
   }
 
+  // ---------- Planner helpers used by the UI ----------
+
+  // Lectures left this term for one subject, as passed to summarize().
+  // null (unknown) when there is no term end, or when the subject has no
+  // weekly slots: 0 lectures from an empty timetable row is not "0 left".
+  function remainingForSubject(slots, upcomingCount, hasEnd) {
+    if (!hasEnd) return null;
+    const hasSlots = Array.isArray(slots) && slots.some((n) => Number(n) > 0);
+    return hasSlots ? upcomingCount : null;
+  }
+
+  // First date the plan should cover. countedThrough is the last date whose
+  // lectures are already in the attended/total counts ('' when unknown).
+  function planStartDate(today, countedThrough) {
+    toUTC(today);
+    return isISODate(countedThrough) && countedThrough >= today ? addDays(today, 1) : today;
+  }
+
+  // Reads countedThrough from saved data. Older versions stored a boolean
+  // todayCounted with no date, so it cannot be trusted for any day: drop it.
+  function normalizeCountedThrough(saved) {
+    return saved && isISODate(saved.countedThrough) ? saved.countedThrough : '';
+  }
+
+  // True when parsed JSON has the shape of a Bunk Planner export.
+  function looksLikeBackup(parsed) {
+    return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.subjects);
+  }
+
   // ---------- What-if simulation ----------
 
   // Walk through one subject's upcoming lectures, attending every one that is
@@ -235,6 +264,10 @@
     lectureKey,
     dateOfKey,
     upcomingLectures,
+    remainingForSubject,
+    planStartDate,
+    normalizeCountedThrough,
+    looksLikeBackup,
     checkPlan,
     skipSafety,
   };

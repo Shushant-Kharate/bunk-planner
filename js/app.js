@@ -16,7 +16,7 @@
       version: 1,
       target: 75,
       rule: 'always', // 'always': never dip below target; 'end': only the final % matters
-      todayCounted: false,
+      countedThrough: '', // last date whose lectures are already in the counts (yyyy-mm-dd)
       semesterEnd: '',
       holidays: [],
       subjects: [],
@@ -63,7 +63,7 @@
     if (!s || typeof s !== 'object') return out;
     if (validTarget(s.target)) out.target = s.target;
     if (s.rule === 'end' || s.rule === 'always') out.rule = s.rule;
-    out.todayCounted = !!s.todayCounted;
+    out.countedThrough = C.normalizeCountedThrough(s);
     out.semesterEnd = C.isISODate(s.semesterEnd) ? s.semesterEnd : '';
     out.holidays = Array.isArray(s.holidays) ? s.holidays.filter(C.isISODate) : [];
     out.subjects = Array.isArray(s.subjects) ? s.subjects.map(sanitizeSubject).filter(Boolean) : [];
@@ -98,9 +98,9 @@
     }
   }
 
-  function commit(withUndo) {
+  function commit(withUndo, focusHint) {
     save();
-    render();
+    render(focusHint);
     if (withUndo) toast(withUndo, true);
   }
 
@@ -154,8 +154,21 @@
     return s.target === null ? state.target : s.target;
   }
 
+  function cardSelector(id) {
+    const safe = window.CSS && CSS.escape ? CSS.escape(id) : String(id).replace(/["\\]/g, '\\$&');
+    return '.card[data-id="' + safe + '"]';
+  }
+
   function subjectById(id) {
     return state.subjects.find((s) => s.id === id);
+  }
+
+  function endHasPassed() {
+    return !!state.semesterEnd && state.semesterEnd < todayISO();
+  }
+
+  function todayIsCounted() {
+    return C.planStartDate(todayISO(), state.countedThrough) !== todayISO();
   }
 
   function hasTimetable() {
@@ -175,8 +188,9 @@
   // ---------- Plan computation (shared by Subjects and Plan tabs) ----------
 
   function computePlan() {
-    const from = C.addDays(todayISO(), state.todayCounted ? 1 : 0);
+    const from = C.planStartDate(todayISO(), state.countedThrough);
     const hasEnd = !!state.semesterEnd && state.semesterEnd >= from;
+    const pastEnd = !!state.semesterEnd && !hasEnd;
     const to = hasEnd ? state.semesterEnd : C.addDays(from, DEFAULT_HORIZON_DAYS - 1);
     const lectures = C.upcomingLectures(state.subjects, from, to, state.holidays, 400);
 
@@ -198,7 +212,7 @@
       C.skipSafety(s.attended, s.total, t, list, planned, state.rule).forEach((v, k) => safety.set(k, v));
       reports.set(s.id, C.checkPlan(s.attended, s.total, t, list, planned, state.rule));
     });
-    return { from, to, hasEnd, lectures, bySubject, safety, reports, planned };
+    return { from, to, hasEnd, pastEnd, lectures, bySubject, safety, reports, planned };
   }
 
   // ---------- Subjects tab ----------
@@ -239,7 +253,11 @@
       const list = plan.bySubject.get(s.id) || [];
       const next = list.find((l) => !plan.planned.has(l.key) && plan.safety.get(l.key).safe);
       if (next && sum.state !== 'below' && sum.state !== 'unreachable') {
-        lines.push('Next lecture you can skip: <strong>' + esc(relDay(next.date)) + '</strong> (' + esc(fmtDate(next.date)) + ').');
+        const rel = relDay(next.date);
+        const when = rel === fmtDate(next.date)
+          ? '<strong>' + esc(rel) + '</strong>'
+          : '<strong>' + esc(rel) + '</strong> (' + esc(fmtDate(next.date, false)) + ')';
+        lines.push('Next lecture you can skip: ' + when + '.');
       }
     }
     return lines.map((l) => '<p>' + l + '</p>').join('');
@@ -247,7 +265,7 @@
 
   function subjectCard(s, plan) {
     const target = targetOf(s);
-    const remaining = plan && plan.hasEnd ? plan.bySubject.get(s.id).length : null;
+    const remaining = plan ? C.remainingForSubject(s.slots, plan.bySubject.get(s.id).length, plan.hasEnd) : null;
     const sum = C.summarize(s.attended, s.total, target, remaining);
     const pct = sum.percent === null ? 0 : sum.percent;
     const labels = { safe: 'Safe', edge: 'On the edge', below: 'Below target', unreachable: 'Cannot reach target', 'no-data': 'No data' };
@@ -257,7 +275,7 @@
     }
     return '<article class="card state-' + sum.state + '" data-id="' + esc(s.id) + '">' +
       '<div class="card-head">' +
-        '<h3>' + esc(s.name) + '</h3>' +
+        '<h2>' + esc(s.name) + '</h2>' +
         '<span class="badge">' + labels[sum.state] + '</span>' +
       '</div>' +
       '<div class="stat">' +
@@ -270,9 +288,9 @@
       '</div>' +
       '<div class="msg">' + subjectMessage(s, sum, plan) + '</div>' +
       '<div class="actions">' +
-        '<button type="button" class="btn primary" data-action="present">Attended</button>' +
-        '<button type="button" class="btn" data-action="absent">Missed</button>' +
-        '<button type="button" class="btn ghost" data-action="edit">Edit</button>' +
+        '<button type="button" class="btn primary" data-action="present" aria-label="Attended ' + esc(s.name) + '">Attended</button>' +
+        '<button type="button" class="btn" data-action="absent" aria-label="Missed ' + esc(s.name) + '">Missed</button>' +
+        '<button type="button" class="btn ghost" data-action="edit" aria-label="Edit ' + esc(s.name) + '">Edit</button>' +
       '</div>' +
     '</article>';
   }
@@ -281,7 +299,7 @@
     const isNew = !s;
     s = s || { name: '', attended: '', total: '', target: null };
     return '<form class="subject-form" data-form="' + (isNew ? 'add' : 'edit') + '" novalidate>' +
-      '<h3>' + (isNew ? 'Add a subject' : 'Edit ' + esc(s.name)) + '</h3>' +
+      '<h2>' + (isNew ? 'Add a subject' : 'Edit ' + esc(s.name)) + '</h2>' +
       '<div class="grid">' +
         '<label class="span2">Subject name<input name="name" maxlength="40" required value="' + esc(s.name) + '" placeholder="e.g. DBMS"></label>' +
         '<label>Attended<input name="attended" type="number" inputmode="numeric" min="0" step="1" required value="' + esc(s.attended) + '"></label>' +
@@ -362,7 +380,10 @@
     html += '<div class="card"><label>Last teaching day of the term' +
       '<input type="date" data-field="semesterEnd" value="' + esc(state.semesterEnd) + '"></label>' +
       '<p class="hint">Optional. With it, the planner counts how many lectures are left and shows a term-wide skip budget. ' +
-      'Without it, the plan covers the next ' + DEFAULT_HORIZON_DAYS + ' days.</p></div>';
+      'Without it, the plan covers the next ' + DEFAULT_HORIZON_DAYS + ' days.</p>' +
+      '<p class="hint warn-text" id="past-end-note"' + (endHasPassed() ? '' : ' hidden') +
+        '>This date has already passed, so it is ignored. Enter the new term end.</p>' +
+      '</div>';
     el.innerHTML = html;
   }
 
@@ -391,11 +412,16 @@
       ? 'A skip counts as safe only if your percentage never drops below target afterwards.'
       : 'A skip counts as safe if your percentage at the end of this period meets the target. It may dip in between.';
     let html = '<p class="note">Showing ' + esc(fmtDate(plan.from)) + ' to ' + esc(fmtDate(plan.to)) +
-      (plan.hasEnd ? ' (term end)' : ' (set a term end date in Timetable to plan further)') + '. ' +
+      (plan.hasEnd
+        ? ' (term end)'
+        : plan.pastEnd
+          ? '. Your term end date (' + esc(fmtDate(state.semesterEnd)) + ') has passed, so this shows the next ' +
+            DEFAULT_HORIZON_DAYS + ' days instead. Update it in Timetable'
+          : ' (set a term end date in Timetable to plan further)') + '. ' +
       'It assumes you attend every lecture you have not marked as a skip. ' + ruleText + '</p>';
 
     // Projection per subject
-    html += '<div class="card"><h3>Projection with your planned skips</h3><div class="tt-scroll"><table class="proj"><thead><tr>' +
+    html += '<div class="card"><h2>Projection with your planned skips</h2><div class="tt-scroll"><table class="proj"><thead><tr>' +
       '<th scope="col">Subject</th><th scope="col">Now</th><th scope="col">Skips</th><th scope="col">At end</th><th scope="col">Lowest</th><th scope="col">Status</th>' +
       '</tr></thead><tbody>';
     state.subjects.forEach((s) => {
@@ -418,7 +444,7 @@
       '</div>';
 
     // Upcoming lectures grouped by day
-    html += '<h3 class="section-title">Upcoming lectures</h3>' +
+    html += '<h2 class="section-title">Upcoming lectures</h2>' +
       '<p class="hint">Tap a lecture to mark it as a planned skip. Green means skipping it is safe given what you have already planned.</p>';
     if (!plan.lectures.length) {
       html += '<p class="empty">No lectures in this period. Check the timetable, holidays and term end date.</p>';
@@ -428,7 +454,7 @@
       const lects = plan.lectures.filter((l) => l.date === date);
       const allPlanned = lects.every((l) => plan.planned.has(l.key));
       const safe = allPlanned ? null : daySafe(plan, date);
-      html += '<div class="day"><div class="day-head"><h4>' + esc(fmtDate(date)) + '</h4>' +
+      html += '<div class="day"><div class="day-head"><h3>' + esc(fmtDate(date)) + '</h3>' +
         '<button type="button" class="btn small ' + (allPlanned ? 'ghost' : safe ? 'ok' : 'ghost') + '" data-action="toggle-day" data-date="' + date + '">' +
         (allPlanned ? 'Undo day skip' : safe ? 'Whole day: safe to skip' : 'Whole day: not safe') + '</button></div><div class="chips">';
       lects.forEach((l) => {
@@ -456,25 +482,27 @@
   function renderSettings() {
     const el = document.getElementById('panel-settings');
     el.innerHTML =
-      '<div class="card"><h3>Attendance rule</h3>' +
+      '<div class="card"><h2>Attendance rule</h2>' +
         '<label>Default target %<input type="number" inputmode="decimal" min="0" max="100" step="0.1" data-field="target" value="' + esc(state.target) + '"></label>' +
         '<p class="hint">Most Indian universities use 75%. Some subjects or colleges use a different cut-off; you can override it per subject.</p>' +
         '<fieldset><legend>When is a skip "safe"?</legend>' +
           '<label class="radio"><input type="radio" name="rule" value="always"' + (state.rule === 'always' ? ' checked' : '') + '> Never drop below target (safer, for colleges that check attendance every month)</label>' +
           '<label class="radio"><input type="radio" name="rule" value="end"' + (state.rule === 'end' ? ' checked' : '') + '> Only the final percentage matters (for colleges that check once, at term end)</label>' +
         '</fieldset>' +
-        '<label class="radio"><input type="checkbox" data-field="todayCounted"' + (state.todayCounted ? ' checked' : '') + '> Today\'s lectures are already included in my counts</label>' +
+        '<label class="radio"><input type="checkbox" data-field="countedToday"' + (todayIsCounted() ? ' checked' : '') + '> Today\'s lectures are already included in my counts</label>' +
+        '<p class="hint">Applies to today only. Pressing Attended or Missed ticks it for you; it clears itself tomorrow.</p>' +
       '</div>' +
-      '<div class="card"><h3>Holidays</h3>' +
+      '<div class="card"><h2>Holidays</h2>' +
         '<label>Dates with no lectures, one per line (yyyy-mm-dd)' +
         '<textarea rows="4" data-field="holidays" placeholder="2027-01-26">' + esc(state.holidays.join('\n')) + '</textarea></label>' +
         '<p class="hint">Holidays are left out of upcoming lectures and the term budget.</p>' +
       '</div>' +
-      '<div class="card"><h3>Backup</h3>' +
+      '<div class="card"><h2>Backup</h2>' +
         '<p class="hint">Your data lives only in this browser. Clearing site data removes it. Export a file to move it to another device.</p>' +
         '<div class="actions">' +
           '<button type="button" class="btn" data-action="export">Export JSON</button>' +
-          '<label class="btn">Import JSON<input type="file" accept="application/json,.json" data-action="import" hidden></label>' +
+          '<button type="button" class="btn" data-action="import-pick">Import JSON</button>' +
+          '<input type="file" class="visually-hidden" tabindex="-1" aria-hidden="true" accept="application/json,.json" data-action="import">' +
           '<button type="button" class="btn danger" data-action="reset">Delete all data</button>' +
         '</div>' +
       '</div>';
@@ -482,7 +510,47 @@
 
   // ---------- Render ----------
 
-  function render() {
+  // Panels are rebuilt with innerHTML, which drops keyboard focus. Remember
+  // what the focused control was (by its data attributes, not the node) and
+  // focus the equivalent control in the new markup.
+  function describeFocus() {
+    const el = document.activeElement;
+    if (!el || el === document.body || !el.closest('[role=tabpanel]')) return null;
+    const card = el.closest('[data-id]');
+    return {
+      el,
+      action: el.dataset.action,
+      key: el.dataset.key,
+      date: el.dataset.date,
+      slot: el.dataset.slot,
+      field: el.dataset.field,
+      name: el.name,
+      value: el.type === 'radio' ? el.value : undefined,
+      cardId: card ? card.dataset.id : undefined,
+    };
+  }
+
+  function sameControl(el, f) {
+    const card = el.closest('[data-id]');
+    return el.dataset.action === f.action && el.dataset.key === f.key && el.dataset.date === f.date &&
+      el.dataset.slot === f.slot && el.dataset.field === f.field && el.name === f.name &&
+      (f.value === undefined || el.value === f.value) &&
+      (card ? card.dataset.id : undefined) === f.cardId;
+  }
+
+  function restoreFocus(f, focusHint) {
+    if (focusHint) {
+      const el = document.querySelector(focusHint);
+      if (el) { el.focus(); return; }
+    }
+    if (!f || document.body.contains(f.el)) return;
+    const panel = document.getElementById('panel-' + activeTab);
+    const match = [...panel.querySelectorAll('button, input, textarea, select')].find((el) => sameControl(el, f));
+    if (match) match.focus();
+  }
+
+  function render(focusHint) {
+    const focus = describeFocus();
     document.querySelectorAll('[role=tab]').forEach((b) => {
       const on = b.dataset.tab === activeTab;
       b.setAttribute('aria-selected', String(on));
@@ -492,6 +560,7 @@
     else if (activeTab === 'timetable') renderTimetable();
     else if (activeTab === 'plan') renderPlan();
     else renderSettings();
+    restoreFocus(focus, focusHint);
   }
 
   // ---------- Sample data ----------
@@ -531,6 +600,7 @@
     const i = tabs.findIndex((t) => t.dataset.tab === activeTab);
     const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
     activeTab = next.dataset.tab;
+    editingId = null;
     render();
     next.focus();
   });
@@ -547,15 +617,18 @@
         snapshot();
         s.total += 1;
         if (b.dataset.action === 'present') s.attended += 1;
+        // A lecture logged today means today's lectures are (at least partly) in
+        // the counts, so the plan should start tomorrow and not count it twice.
+        state.countedThrough = todayISO();
         commit((b.dataset.action === 'present' ? 'Marked attended: ' : 'Marked missed: ') + s.name);
         break;
       case 'edit':
         editingId = s ? s.id : null;
-        render();
+        render(s ? cardSelector(s.id) + ' input[name=name]' : undefined);
         break;
       case 'cancel-edit':
         editingId = null;
-        render();
+        render(s ? cardSelector(s.id) + ' [data-action=edit]' : undefined);
         break;
       case 'delete':
         if (!s) return;
@@ -578,16 +651,27 @@
         break;
       case 'toggle-lecture': {
         const key = b.dataset.key;
-        state.planned = state.planned.includes(key) ? state.planned.filter((k) => k !== key) : state.planned.concat(key);
-        commit();
+        const was = state.planned.includes(key);
+        const ls = state.subjects.find((x) => String(key).startsWith(x.id + '|'));
+        const date = C.dateOfKey(key);
+        snapshot();
+        state.planned = was ? state.planned.filter((k) => k !== key) : state.planned.concat(key);
+        commit((was ? 'Removed planned skip: ' : 'Planned skip: ') + (ls ? ls.name : 'lecture') +
+          (date && C.isISODate(date) ? ', ' + fmtDate(date) : ''));
+        break;
+      }
+      case 'import-pick': {
+        const input = document.querySelector('input[data-action=import]');
+        if (input) input.click();
         break;
       }
       case 'toggle-day': {
         const date = b.dataset.date;
         const keys = C.upcomingLectures(state.subjects, date, date, state.holidays).map((l) => l.key);
         const all = keys.every((k) => state.planned.includes(k));
+        snapshot();
         state.planned = all ? state.planned.filter((k) => !keys.includes(k)) : [...new Set(state.planned.concat(keys))];
-        commit();
+        commit((all ? 'Removed day skip: ' : 'Planned day skip: ') + fmtDate(date));
         break;
       }
       case 'clear-plan':
@@ -640,7 +724,7 @@
       snapshot();
       Object.assign(s, r.value);
       editingId = null;
-      commit('Saved ' + s.name);
+      commit('Saved ' + s.name, cardSelector(s.id) + ' [data-action=edit]');
     }
   });
 
@@ -661,23 +745,35 @@
     }
     if (t.dataset.action === 'import' && t.files && t.files[0]) {
       const reader = new FileReader();
+      const file = t.files[0];
+      t.value = ''; // so picking the same file again still fires change
       reader.onload = () => {
+        let parsed;
         try {
-          const parsed = JSON.parse(String(reader.result));
-          snapshot();
-          state = sanitize(parsed);
-          commit('Imported ' + plural(state.subjects.length, 'subject'));
+          parsed = JSON.parse(String(reader.result));
         } catch (err) {
-          toast('That file is not a valid Bunk Planner backup.');
+          parsed = undefined;
         }
+        if (!C.looksLikeBackup(parsed)) {
+          toast('That file is not a Bunk Planner backup (no subjects list found). Your current data was not changed.');
+          return;
+        }
+        snapshot();
+        state = sanitize(parsed);
+        commit('Imported ' + plural(state.subjects.length, 'subject'));
       };
-      reader.readAsText(t.files[0]);
+      reader.onerror = () => toast('Could not read that file. Your current data was not changed.');
+      reader.readAsText(file);
       return;
     }
     switch (t.dataset.field) {
       case 'semesterEnd':
         state.semesterEnd = C.isISODate(t.value) ? t.value : '';
         save();
+        {
+          const note = document.getElementById('past-end-note');
+          if (note) note.hidden = !endHasPassed();
+        }
         break;
       case 'target': {
         const n = Number(t.value);
@@ -690,8 +786,8 @@
         }
         break;
       }
-      case 'todayCounted':
-        state.todayCounted = t.checked;
+      case 'countedToday':
+        state.countedThrough = t.checked ? todayISO() : '';
         save();
         break;
       case 'holidays': {
