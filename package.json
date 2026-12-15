@@ -1,0 +1,11 @@
+{
+  "name": "bunk-planner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Attendance planner for the 75% rule: safe skips, recovery and a weekly what-if plan. Static site, no backend.",
+  "scripts": {
+    "test": "node --test",
+    "start": "npx --yes serve -l 5173 ."
+  },
+  "license": "MIT"
+}

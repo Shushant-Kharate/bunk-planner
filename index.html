@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bunk Planner: attendance calculator for the 75% rule</title>
+  <meta name="description" content="Track attendance per subject, see how many lectures you can skip and how many you need to attend to stay above 75%. Works offline, data stays on your device.">
+  <meta name="theme-color" content="#1f6f5c">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <h1>Bunk Planner</h1>
+      <p class="tagline">How many lectures can you skip, and how many do you need?</p>
+    </div>
+  </header>
+
+  <nav class="tabs" aria-label="Sections">
+    <div class="wrap tabs-inner" role="tablist">
+      <button role="tab" id="tab-subjects" aria-controls="panel-subjects" aria-selected="true" data-tab="subjects">Subjects</button>
+      <button role="tab" id="tab-timetable" aria-controls="panel-timetable" aria-selected="false" data-tab="timetable">Timetable</button>
+      <button role="tab" id="tab-plan" aria-controls="panel-plan" aria-selected="false" data-tab="plan">Plan</button>
+      <button role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings">Settings</button>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <section id="panel-subjects" role="tabpanel" aria-labelledby="tab-subjects"></section>
+    <section id="panel-timetable" role="tabpanel" aria-labelledby="tab-timetable" hidden></section>
+    <section id="panel-plan" role="tabpanel" aria-labelledby="tab-plan" hidden></section>
+    <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <footer class="wrap foot">
+    <p>Data is stored only in this browser (localStorage). Nothing is uploaded. Export a backup from Settings.</p>
+  </footer>
+
+  <noscript><p class="wrap">This app needs JavaScript to calculate attendance.</p></noscript>
+  <script src="js/calc.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
