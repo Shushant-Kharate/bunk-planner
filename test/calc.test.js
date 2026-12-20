@@ -252,3 +252,137 @@ test('S4: only files shaped like a Bunk Planner export are accepted for import',
   assert.equal(C.looksLikeBackup({ name: 'pkg', version: '1.0.0', scripts: {} }), false);
   assert.equal(C.looksLikeBackup({ subjects: 'DBMS' }), false);
 });
+
+// ---------- Safe skips after a subject recovers ----------
+
+// Independent walk with integer arithmetic, not using calc.js. True when the
+// subject gets to target with no skip before that, and stays there.
+function bruteRecoverPlan(a, t, target, n, skipIdx) {
+  let i = 0;
+  while (a * 100 < target * t) {
+    if (i === n || skipIdx.has(i)) return false;
+    a++; t++; i++;
+  }
+  for (; i < n; i++) {
+    t++;
+    if (!skipIdx.has(i)) a++;
+    if (a * 100 < target * t) return false;
+  }
+  return true;
+}
+
+test('strict rule: 22/34 gets safe skips, but only after it is back at 75%', () => {
+  const lectures = lecturesFor(30);
+  const s = C.skipSafety(22, 34, 75, lectures, new Set(), 'always');
+  const recover = C.lecturesToRecover(22, 34, 75);
+  assert.equal(recover, 14);
+  const safe = [];
+  for (let i = 0; i < 30; i++) {
+    const got = s.get('k' + i).safe;
+    assert.equal(got, bruteRecoverPlan(22, 34, 75, 30, new Set([i])), 'lecture ' + i);
+    if (got) safe.push(i);
+  }
+  assert.ok(safe.every((i) => i >= recover));
+  assert.deepEqual(safe, [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
+  // ok keeps its old meaning; only skipOk changes.
+  const r = C.checkPlan(22, 34, 75, lectures, new Set(['k20']), 'always');
+  assert.equal(r.ok, false);
+  assert.equal(r.skipOk, true);
+});
+
+test('strict rule: a planned skip before recovery is not safe, and neither is anything added to it', () => {
+  const lectures = lecturesFor(30);
+  const s = C.skipSafety(22, 34, 75, lectures, new Set(['k3']), 'always');
+  assert.equal(s.get('k3').planned, true);
+  assert.ok([...s.values()].every((v) => !v.safe));
+  // A planned skip after recovery is safe, and later ones are checked on top of it.
+  const later = C.skipSafety(22, 34, 75, lectures, new Set(['k17']), 'always');
+  assert.equal(later.get('k17').safe, true);
+  for (let i = 0; i < 30; i++) {
+    if (i === 17) continue;
+    assert.equal(later.get('k' + i).safe, bruteRecoverPlan(22, 34, 75, 30, new Set([17, i])), 'lecture ' + i);
+  }
+});
+
+test('strict rule: skipOk is false when the subject never recovers or dips again', () => {
+  assert.equal(C.checkPlan(22, 34, 75, lecturesFor(13), new Set(), 'always').skipOk, false);
+  assert.equal(C.checkPlan(22, 34, 75, lecturesFor(14), new Set(), 'always').skipOk, true);
+  assert.equal(C.checkPlan(22, 34, 75, lecturesFor(30), new Set(['k14']), 'always').skipOk, false); // 36/49
+  assert.equal(C.checkPlan(9, 10, 100, lecturesFor(30), new Set(), 'always').skipOk, false);
+  assert.equal(C.checkPlan(22, 34, 75, [], new Set(), 'always').skipOk, false);
+});
+
+test('skipOk and skipSafety match the old behaviour at/above target, and always for the end rule', () => {
+  // The old rule, written out again: below target at any point means not ok.
+  const oldOk = (a, t, target, n, skipIdx, rule) => {
+    let ok = a * 100 >= target * t;
+    for (let i = 0; i < n; i++) {
+      t++;
+      if (!skipIdx.has(i)) a++;
+      const meets = a * 100 >= target * t;
+      ok = rule === 'always' ? ok && meets : meets;
+    }
+    return ok;
+  };
+  const n = 5;
+  const lectures = lecturesFor(n);
+  for (const target of [0, 50, 75, 80, 100]) {
+    for (let t = 0; t <= 14; t++) {
+      for (let a = 0; a <= t; a++) {
+        for (const rule of ['always', 'end']) {
+          if (rule === 'always' && a * 100 < target * t) continue; // includes 0/0, which meets any target
+          for (let mask = 0; mask < 1 << n; mask++) {
+            const idx = new Set([0, 1, 2, 3, 4].filter((i) => mask & (1 << i)));
+            const planned = new Set([...idx].map((i) => 'k' + i));
+            const where = `a=${a} t=${t} p=${target} ${rule} mask=${mask}`;
+            const r = C.checkPlan(a, t, target, lectures, planned, rule);
+            const want = oldOk(a, t, target, n, idx, rule);
+            assert.equal(r.ok, want, where);
+            assert.equal(r.skipOk, want, where);
+            const s = C.skipSafety(a, t, target, lectures, planned, rule);
+            for (let i = 0; i < n; i++) {
+              assert.equal(s.get('k' + i).safe, oldOk(a, t, target, n, new Set([...idx, i]), rule), where + ' lecture ' + i);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+// ---------- Days away ----------
+
+test('lecturesInRange: both ends count, and bad dates give a reason', () => {
+  const from = '2026-12-14';
+  const to = '2026-12-27';
+  const list = C.upcomingLectures(subjects, from, to, ['2026-12-22']);
+  const r = C.lecturesInRange(list, '2026-12-15', '2026-12-18', from, to);
+  assert.equal(r.days, 3); // Tue, Thu, Fri
+  assert.deepEqual(r.keys, [
+    'dbms|2026-12-15|0', 'os|2026-12-15|0', 'os|2026-12-15|1', 'dbms|2026-12-17|0', 'os|2026-12-18|0',
+  ]);
+  assert.equal(C.lecturesInRange(list, from, to, from, to).keys.length, list.length);
+  assert.equal(C.lecturesInRange(list, '2026-12-14', '2026-12-14', from, to).days, 1);
+  const error = (a, b) => C.lecturesInRange(list, a, b, from, to).error;
+  assert.equal(error('', '2026-12-18'), 'empty');
+  assert.equal(error('2026-12-15', ''), 'empty');
+  assert.equal(error('2026-12-18', '2026-12-15'), 'order');
+  assert.equal(error('2026-12-13', '2026-12-15'), 'outside');
+  assert.equal(error('2026-12-15', '2026-12-28'), 'outside');
+  assert.equal(error('2026-12-19', '2026-12-20'), 'none'); // weekend
+  assert.equal(error('2026-12-22', '2026-12-22'), 'none'); // holiday
+});
+
+test('planOutcome names what the plan does to a subject', () => {
+  const outcome = (a, t, n, skips, rule) =>
+    C.planOutcome(a, t, 75, C.checkPlan(a, t, 75, lecturesFor(n), new Set(skips), rule || 'always'));
+  assert.equal(outcome(45, 50, 10, ['k0']), 'ok');
+  assert.equal(outcome(30, 40, 10, ['k0']), 'dips');
+  assert.equal(outcome(30, 40, 10, ['k0'], 'end'), 'dips');
+  assert.equal(outcome(30, 40, 2, ['k0', 'k1']), 'below-end');
+  assert.equal(outcome(22, 34, 30, ['k20']), 'recovers');
+  assert.equal(outcome(22, 34, 30, ['k0']), 'unsafe');
+  assert.equal(outcome(22, 34, 30, ['k0'], 'end'), 'recovers');
+  assert.equal(outcome(22, 34, 5, []), 'below-end');
+  assert.equal(outcome(0, 0, 0, []), 'none');
+});

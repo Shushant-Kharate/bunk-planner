@@ -202,6 +202,10 @@
   // not in skipSet. rule 'always': the plan is ok only if the percentage never
   // falls below target (including right now). rule 'end': ok if the final
   // percentage meets the target.
+  // skipOk answers "are the skips in this plan safe?". It equals ok, except for
+  // a subject that starts below target under 'always': there it is true when
+  // the subject gets back to target with no skip before that point and never
+  // falls below target again.
   function checkPlan(attended, total, target, lectures, skipSet, rule, extraSkipKey) {
     checkCounts(attended, total);
     checkTarget(target);
@@ -209,23 +213,29 @@
     let a = attended;
     let t = total;
     let ok = !(rule === 'always' && !meetsTarget(a, t, target));
+    let reached = meetsTarget(a, t, target);
+    let skipsSafe = true;
     let minPercent = t > 0 ? (a / t) * 100 : null;
     let firstBelowKey = null;
     let skips = 0;
     for (const l of lectures) {
       t += 1;
-      if (skipped(l.key)) skips += 1;
-      else a += 1;
+      if (skipped(l.key)) {
+        skips += 1;
+        if (!reached) skipsSafe = false;
+      } else a += 1;
       const p = (a / t) * 100;
       if (minPercent === null || p < minPercent) minPercent = p;
       if (!meetsTarget(a, t, target)) {
         if (firstBelowKey === null) firstBelowKey = l.key;
         if (rule === 'always') ok = false;
-      }
+        if (reached) skipsSafe = false;
+      } else reached = true;
     }
     if (rule !== 'always') ok = meetsTarget(a, t, target);
     return {
       ok,
+      skipOk: rule === 'always' ? reached && skipsSafe : ok,
       attended: a,
       total: t,
       skips,
@@ -239,16 +249,40 @@
   // and would skipping it (on top of the current plan) still be ok?
   function skipSafety(attended, total, target, lectures, planned, rule) {
     const result = new Map();
-    const planOk = checkPlan(attended, total, target, lectures, planned, rule).ok;
+    const planOk = checkPlan(attended, total, target, lectures, planned, rule).skipOk;
     for (const l of lectures) {
       if (planned && planned.has(l.key)) {
         result.set(l.key, { planned: true, safe: planOk });
       } else {
-        const ok = checkPlan(attended, total, target, lectures, planned, rule, l.key).ok;
+        const ok = checkPlan(attended, total, target, lectures, planned, rule, l.key).skipOk;
         result.set(l.key, { planned: false, safe: ok });
       }
     }
     return result;
+  }
+
+  // Lectures between two dates (inclusive) to add to the plan, or the reason
+  // the dates cannot be used: 'empty', 'order', 'outside' or 'none'.
+  // lectures covers the plan period planFrom..planTo.
+  function lecturesInRange(lectures, from, to, planFrom, planTo) {
+    if (!isISODate(from) || !isISODate(to)) return { error: 'empty' };
+    if (to < from) return { error: 'order' };
+    if (from < planFrom || to > planTo) return { error: 'outside' };
+    const hits = lectures.filter((l) => l.date >= from && l.date <= to);
+    if (!hits.length) return { error: 'none' };
+    return { keys: hits.map((l) => l.key), days: new Set(hits.map((l) => l.date)).size };
+  }
+
+  // What a plan does to one subject, from its checkPlan report:
+  // 'none' no lectures at all, 'below-end' ends below target, 'dips' starts and
+  // ends at target but falls below in between, 'recovers' starts below and its
+  // skips are safe, 'unsafe' starts below and ends at target but its skips are
+  // not safe, 'ok' never below target.
+  function planOutcome(attended, total, target, report) {
+    if (report.total === 0) return 'none';
+    if (!meetsTarget(report.attended, report.total, target)) return 'below-end';
+    if (!meetsTarget(attended, total, target)) return report.skipOk ? 'recovers' : 'unsafe';
+    return report.firstBelowKey === null ? 'ok' : 'dips';
   }
 
   return {
@@ -270,5 +304,7 @@
     looksLikeBackup,
     checkPlan,
     skipSafety,
+    lecturesInRange,
+    planOutcome,
   };
 });

@@ -89,6 +89,9 @@
   let undoSnapshot = null;
   let activeTab = 'subjects';
   let editingId = null;
+  // "Away from ... to ..." card: the typed dates, and the last message with the
+  // state it was computed from, so it is dropped once anything changes.
+  const away = { from: '', to: '', msg: null };
 
   function save() {
     try {
@@ -185,6 +188,17 @@
     toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
   }
 
+  // Screen reader announcement through a live region outside the panels, because
+  // a region that is itself rebuilt by render() is not announced reliably.
+  let announceTimer = null;
+  function announce(msg) {
+    const el = document.getElementById('announce');
+    clearTimeout(announceTimer);
+    el.textContent = '';
+    // The delay makes a repeat of the same message count as a change.
+    if (msg) announceTimer = setTimeout(() => { el.textContent = msg; }, 100);
+  }
+
   // ---------- Plan computation (shared by Subjects and Plan tabs) ----------
 
   function computePlan() {
@@ -252,12 +266,16 @@
     if (plan) {
       const list = plan.bySubject.get(s.id) || [];
       const next = list.find((l) => !plan.planned.has(l.key) && plan.safety.get(l.key).safe);
-      if (next && sum.state !== 'below' && sum.state !== 'unreachable') {
+      const recovering = sum.state === 'below' && state.rule === 'always';
+      if (next && (recovering || (sum.state !== 'below' && sum.state !== 'unreachable'))) {
         const rel = relDay(next.date);
         const when = rel === fmtDate(next.date)
           ? '<strong>' + esc(rel) + '</strong>'
           : '<strong>' + esc(rel) + '</strong> (' + esc(fmtDate(next.date, false)) + ')';
-        lines.push('Next lecture you can skip: ' + when + '.');
+        lines.push(recovering
+          ? 'After you are back at ' + t + ', the first lecture you can skip' +
+            (plan.reports.get(s.id).skips ? ', besides those already planned,' : '') + ' is ' + when + '.'
+          : 'Next lecture you can skip: ' + when + '.');
       }
     }
     return lines.map((l) => '<p>' + l + '</p>').join('');
@@ -396,9 +414,97 @@
     const ids = new Set(plan.lectures.filter((l) => l.date === date).map((l) => l.subjectId));
     for (const id of ids) {
       const s = subjectById(id);
-      if (!C.checkPlan(s.attended, s.total, targetOf(s), plan.bySubject.get(id), trial, state.rule).ok) return false;
+      if (!C.checkPlan(s.attended, s.total, targetOf(s), plan.bySubject.get(id), trial, state.rule).skipOk) return false;
     }
     return true;
+  }
+
+  function awaySignature() {
+    return todayISO() + JSON.stringify(state);
+  }
+
+  // Plain text; escaped where it is rendered.
+  function awayErrorText(error, plan) {
+    const period = fmtDate(plan.from) + ' to ' + fmtDate(plan.to);
+    if (error === 'empty') return 'Enter both dates: the first and the last day you will be away.';
+    if (error === 'order') return 'The last day is before the first day. Check the two dates.';
+    if (error === 'outside') return 'These dates are outside the plan period (' + period + '). Choose dates within it.';
+    return 'There are no lectures from ' + fmtDate(away.from) + ' to ' + fmtDate(away.to) + ', so there is nothing to skip.';
+  }
+
+  function awayResultText(range, added, plan) {
+    const groups = { 'below-end': [], dips: [], unsafe: [], recovers: [], ok: [] };
+    state.subjects.forEach((s) => {
+      const r = plan.reports.get(s.id);
+      const kind = C.planOutcome(s.attended, s.total, targetOf(s), r);
+      if (kind === 'none') return;
+      groups[kind].push(s.name + (kind === 'dips' ? ' (' + fmtDate(C.dateOfKey(r.firstBelowKey)) + ')' : ''));
+    });
+    const parts = [fmtDate(away.from) + ' to ' + fmtDate(away.to) + ': ' + plural(range.days, 'day') + ' with lectures, ' +
+      plural(range.keys.length, 'lecture') + (added ? ' planned as skips.' : ', all already planned as skips. Nothing changed.')];
+    const add = (kind, label) => {
+      if (groups[kind].length) parts.push(label + ': ' + groups[kind].join(', ') + '.');
+    };
+    add('below-end', 'Ends below target');
+    add('dips', state.rule === 'always' ? 'Dips below target' : 'Dips below target but ends at or above it, which your rule allows');
+    add('unsafe', 'Below target now and ends at or above it, but the planned skips are not safe');
+    add('recovers', 'Below target now, at or above it by the end');
+    if (groups.ok.length) {
+      parts.push((parts.length > 1 ? 'Every other subject stays' : 'All subjects stay') + ' at or above target.');
+    }
+    return parts.join(' ');
+  }
+
+  function planAway() {
+    away.from = document.getElementById('away-from').value;
+    away.to = document.getElementById('away-to').value;
+    let plan = computePlan();
+    const range = C.lecturesInRange(plan.lectures, away.from, away.to, plan.from, plan.to);
+    const added = range.error ? 0 : range.keys.filter((k) => !plan.planned.has(k)).length;
+    if (added) {
+      snapshot();
+      state.planned = [...new Set(state.planned.concat(range.keys))];
+      plan = computePlan();
+    }
+    const text = range.error ? awayErrorText(range.error, plan) : awayResultText(range, added, plan);
+    away.msg = { text, error: range.error || '', signature: awaySignature() };
+    if (added) commit('Planned ' + plural(added, 'more skip'));
+    else render();
+    announce(text);
+  }
+
+  function awayCard(plan) {
+    if (away.msg && away.msg.signature !== awaySignature()) away.msg = null;
+    const m = away.msg;
+    const input = (id, field, label, value) => '<label>' + label +
+      '<input type="date" id="' + id + '" data-field="' + field + '" min="' + plan.from + '" max="' + plan.to +
+      '" value="' + esc(value) + '" aria-describedby="away-hint' + (m && m.error ? ' away-msg" aria-invalid="true' : '') + '"></label>';
+    return '<div class="card"><h2>Away for a few days</h2>' +
+      '<p class="hint" id="away-hint">Adds every lecture from the first to the last day to your planned skips. Use dates from ' +
+      esc(fmtDate(plan.from)) + ' to ' + esc(fmtDate(plan.to)) + '.</p>' +
+      '<div class="away-dates">' +
+        input('away-from', 'awayFrom', 'Away from', away.from) +
+        input('away-to', 'awayTo', 'to (last day away)', away.to) +
+      '</div>' +
+      '<button type="button" class="btn" data-action="plan-away">Plan these days as skips</button>' +
+      '<p id="away-msg" class="away-msg' + (m && m.error ? ' form-error' : '') + '">' + (m ? esc(m.text) : '') + '</p>' +
+    '</div>';
+  }
+
+  // Typing a new date answers an error, so remove it. A result names its own
+  // dates and stays until the plan changes.
+  function awayDateChanged() {
+    away.from = document.getElementById('away-from').value;
+    away.to = document.getElementById('away-to').value;
+    if (!away.msg || !away.msg.error) return;
+    away.msg = null;
+    announce('');
+    document.getElementById('away-msg').textContent = '';
+    ['away-from', 'away-to'].forEach((id) => {
+      const el = document.getElementById(id);
+      el.removeAttribute('aria-invalid');
+      el.setAttribute('aria-describedby', 'away-hint');
+    });
   }
 
   function renderPlan() {
@@ -409,7 +515,7 @@
     }
     const plan = computePlan();
     const ruleText = state.rule === 'always'
-      ? 'A skip counts as safe only if your percentage never drops below target afterwards.'
+      ? 'A skip counts as safe only if your percentage never drops below target afterwards. A subject that is below target now gets safe skips only after it is back at target.'
       : 'A skip counts as safe if your percentage at the end of this period meets the target. It may dip in between.';
     let html = '<p class="note">Showing ' + esc(fmtDate(plan.from)) + ' to ' + esc(fmtDate(plan.to)) +
       (plan.hasEnd
@@ -422,7 +528,7 @@
 
     // Projection per subject
     html += '<div class="card"><h2>Projection with your planned skips</h2><div class="tt-scroll"><table class="proj"><thead><tr>' +
-      '<th scope="col">Subject</th><th scope="col">Now</th><th scope="col">Skips</th><th scope="col">At end</th><th scope="col">Lowest</th><th scope="col">Status</th>' +
+      '<th scope="col">Subject</th><th scope="col">Status</th><th scope="col">Now</th><th scope="col">Skips</th><th scope="col">At end</th><th scope="col">Lowest</th>' +
       '</tr></thead><tbody>';
     state.subjects.forEach((s) => {
       const r = plan.reports.get(s.id);
@@ -436,12 +542,14 @@
         const l = plan.lectures.find((x) => x.key === r.firstBelowKey);
         status = '<span class="tag warn">Dips below' + (l ? ' on ' + esc(fmtDate(l.date)) : '') + '</span>';
       }
-      html += '<tr><th scope="row">' + esc(s.name) + '</th><td>' + fmtPct(C.percentage(s.attended, s.total)) +
-        '</td><td>' + r.skips + '</td><td>' + fmtPct(r.finalPercent) + '</td><td>' + fmtPct(r.minPercent) + '</td><td>' + status + '</td></tr>';
+      html += '<tr><th scope="row">' + esc(s.name) + '</th><td>' + status + '</td><td>' + fmtPct(C.percentage(s.attended, s.total)) +
+        '</td><td>' + r.skips + '</td><td>' + fmtPct(r.finalPercent) + '</td><td>' + fmtPct(r.minPercent) + '</td></tr>';
     });
     html += '</tbody></table></div>' +
       (plan.planned.size ? '<button type="button" class="btn ghost" data-action="clear-plan">Clear all planned skips</button>' : '') +
       '</div>';
+
+    html += awayCard(plan);
 
     // Upcoming lectures grouped by day
     html += '<h2 class="section-title">Upcoming lectures</h2>' +
@@ -551,6 +659,7 @@
 
   function render(focusHint) {
     const focus = describeFocus();
+    announce(''); // whatever was last announced may no longer be true
     document.querySelectorAll('[role=tab]').forEach((b) => {
       const on = b.dataset.tab === activeTab;
       b.setAttribute('aria-selected', String(on));
@@ -674,6 +783,9 @@
         commit((all ? 'Removed day skip: ' : 'Planned day skip: ') + fmtDate(date));
         break;
       }
+      case 'plan-away':
+        planAway();
+        break;
       case 'clear-plan':
         snapshot();
         state.planned = [];
@@ -786,6 +898,10 @@
         }
         break;
       }
+      case 'awayFrom':
+      case 'awayTo':
+        awayDateChanged();
+        break;
       case 'countedToday':
         state.countedThrough = t.checked ? todayISO() : '';
         save();

@@ -1,6 +1,6 @@
 // Caches the app shell so the planner works offline after the first visit.
 // Bump CACHE when any of these files change.
-const CACHE = 'bunk-planner-v2';
+const CACHE = 'bunk-planner-v3';
 const FILES = ['./', 'index.html', 'styles.css', 'js/calc.js', 'js/app.js', 'manifest.webmanifest', 'icon.svg'];
 
 self.addEventListener('install', (e) => {

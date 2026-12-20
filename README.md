@@ -6,7 +6,7 @@ Live demo: https://shushant-kharate.github.io/bunk-planner/
 
 ## The problem
 
-Most Indian engineering colleges require 75% attendance per subject, and falling short can mean being barred from exams. Students keep asking the same two questions: "How many lectures can I skip?" and "How many do I need to attend to get back above 75%?" Working it out by hand for six subjects every week is slow and easy to get wrong, and the portal only shows the current percentage.
+Many Indian engineering colleges require 75% attendance per subject, and falling short can mean being barred from exams. NIT Kurukshetra, for example, sets 75% [in each course](https://nitkkr.ac.in/wp-content/uploads/2024/11/Revised-Attendance-Rules-as-per-UG-PG-Regulations-for-appearing-in-the-End-Semester-Examination-from-Academic-Year-2024-25-onwards.pdf). Some colleges use an aggregate figure instead: JNTU Hyderabad's R22 B.Tech rules ask for 75% [across all subjects together](https://jntuh.ac.in/uploads/academics/R22B.Tech.ModifiedAcademicRegulations1.pdf) (section 6). This app plans for the per-subject kind. Students keep asking the same two questions: "How many lectures can I skip?" and "How many do I need to attend to get back above 75%?" Working it out by hand for six subjects every week is slow and easy to get wrong, and the portal only shows the current percentage.
 
 ## What it does
 
@@ -15,10 +15,25 @@ Most Indian engineering colleges require 75% attendance per subject, and falling
 - **Weekly timetable.** Enter how many lectures of each subject you have on each weekday. The app then names actual dates: "Next lecture you can skip: next Tue (22 Dec)".
 - **Term budget.** With a last-teaching-day date, it counts the lectures left and tells you the minimum you must attend and how many you can skip over the rest of the term.
 - **What-if plan.** The Plan tab lists every upcoming lecture. Tap one to mark it as a planned skip; every other lecture is re-checked against your plan, and a projection table shows the final and lowest percentage per subject. You can also check whether skipping a whole day is safe.
+- **Skips after recovery.** If a subject is below target now, the plan shows which lectures you can skip once you are back at target, and the subject card names the first one.
+- **Days away.** Enter the first and last day of a trip or leave. Every lecture in that range becomes a planned skip, and a message says which subjects end below target or dip below it. Undo is available right after.
 - **Two rules for "safe".** Strict (never drop below target at any point, for colleges that check monthly) or end-of-term only (for colleges that check once).
 - **Holidays** are left out of upcoming lectures.
 - **Quick logging.** "Attended" and "Missed" buttons update counts after each lecture, with undo. Using them also tells the planner that today's lectures are already in your counts, so they are not counted twice; this resets the next day.
 - **Offline and private.** No account, no server. Data stays in the browser's localStorage. A service worker caches the app so it works offline after the first visit. JSON export and import for backups.
+
+## Existing tools
+
+Attendance and skip calculators are common, and several do more than this one. [Classly](https://apps.apple.com/us/app/classly-attendance-tracker/id6760553317) (iPhone and iPad) has reminders, attendance history and days off by date. An iOS app is also called [Bunk Planner](https://apps.apple.com/us/app/bunk-planner-attendance-track/id6761951427); this project is not related to it.
+
+What this one does differently from a plain percentage calculator:
+
+- It works on dated lectures from your timetable. Each one is marked safe to skip or not, and the marks are recalculated as you plan skips.
+- You choose whether "safe" means never below target or only at target by term end.
+- It runs in a browser with no install, account, ads or subject limit.
+- The calculation code is public and tested against a brute-force check.
+
+It has no reminders, no dated attendance history and no sync between devices.
 
 ## Edge cases handled
 
@@ -27,7 +42,8 @@ Most Indian engineering colleges require 75% attendance per subject, and falling
 | No lectures held yet (0/0) | Shows "No data"; safe skips is 0, because skipping the first lecture would put you at 0%. |
 | Target 100% | Safe skips is 0. If a lecture has already been missed, recovery is reported as impossible instead of a huge number. |
 | Target 0% | Any number of skips. |
-| Already below target | Shows lectures needed in a row. Under the strict rule no lecture is marked safe to skip. Under the end-of-term rule, the Plan tab can still mark a skip as safe if you would be back at or above target by the end of the plan period. |
+| Already below target | Shows lectures needed in a row. Under the strict rule, a lecture is marked safe to skip only if it comes after you are back at target and you stay at or above target from then on. A skip planned before that point makes the subject's other skips unsafe too. Under the end-of-term rule, the Plan tab can still mark a skip as safe if you would be back at or above target by the end of the plan period. |
+| Days away: a date is missing, the last day is before the first, a date is outside the plan period, or there are no lectures in the range | Shows a message saying which; the plan is left as it was. |
 | Subject with no timetable slots | No term budget is shown for it (lectures left are unknown), instead of "Cannot reach target". |
 | Cannot recover before term end | Says so and shows the best percentage still reachable. |
 | Exactly on target | "On the edge": the next skip drops you below. |
