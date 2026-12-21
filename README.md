@@ -118,6 +118,10 @@ test/calc.test.js     node:test unit tests
 - Cancelled lectures and extra lectures are not predicted; update the counts when they happen.
 - Some colleges round percentages (for example 74.5% counted as 75%). The app does not round; set the target to 74.5 if that is your college's rule.
 
+## AI use
+
+Built with AI assistance (Claude).
+
 ## License
 
 MIT
